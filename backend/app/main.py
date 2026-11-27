@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text, update
 
 from . import account, admin, auth, library, playlists, plugins
@@ -59,6 +60,8 @@ for router in plugins.each("router"):  # login required, whether or not the plug
     app.include_router(router, dependencies=[Depends(current_user)])
 for router in plugins.each("public_router"):
     app.include_router(router)
+
+Instrumentator(excluded_handlers=["/metrics", "/api/health"]).instrument(app).expose(app, include_in_schema=False)
 
 
 @app.get("/api/health")
