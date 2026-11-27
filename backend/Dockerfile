@@ -16,5 +16,10 @@ COPY --from=plugins / ./app/plugins/
 RUN for r in app/plugins/*/requirements.txt; do \
       if [ -f "$r" ]; then uv pip install --require-hashes --no-deps -r "$r"; fi; \
     done
+# Runs as an unprivileged user with a fixed UID, so the host's music and covers folders can be owned by it
+# (docker/README.md). The venv is used directly: `uv run` would want a writable cache and home folder.
+RUN groupadd --system --gid 10001 varsis && useradd --system --uid 10001 --gid 10001 --no-create-home varsis
+USER varsis
+ENV PATH="/srv/.venv/bin:$PATH"
 EXPOSE 8000
-CMD ["uv", "run", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
