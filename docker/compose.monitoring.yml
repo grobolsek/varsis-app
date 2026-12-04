@@ -51,7 +51,7 @@ services:
       - ${DATA_DIR:-/varsis}/alertmanager:/alertmanager # silences and what was sent; owned by UID 65534
 
   grafana:
-    image: grafana/grafana:12.4.16 # 12.1.0 lacked security fixes up to 12.1.10; 12.1 no longer gets them
+    image: grafana/grafana:13.3.2 # 12.1.0 lacked security fixes up to 12.1.10; 12.1 no longer gets them
     <<: *hardened
     restart: unless-stopped
     logging: *logging
