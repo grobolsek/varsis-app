@@ -1,8 +1,9 @@
 # Varsis with Docker Compose
 
 The app's own Docker setup: PostgreSQL, the backend and the frontend (nginx) as containers, plus Caddy for HTTPS on
-a server. Everything for it is in this folder: the compose files, the `Caddyfile`, and your settings in `.env`.
-Run every `docker compose` command **in this folder** (`deploy/docker`): Compose reads the `.env` next to the
+a server. Everything for it is in this folder (the compose files and your settings in `.env`), except the
+`Caddyfile`, which is in `../caddy/` with Caddy's Dockerfile.
+Run every `docker compose` command **in this folder** (`docker`): Compose reads the `.env` next to the
 compose files, both for the `${...}` values in them and for the backend's settings.
 
 ![Request path through the containers: Caddy (HTTPS, Coraza WAF) → frontend nginx (Vue files, /api proxy) → backend uvicorn + FastAPI → PostgreSQL, with Mailpit for dev email and the DATA_DIR folders on the host](architecture.svg)
@@ -15,8 +16,8 @@ outside. Mailpit runs only with `--profile dev`.
 ## Run on your computer
 
 ```bash
-cd deploy/docker
-cp ../../.env.example .env        # then set SECRET_KEY, POSTGRES_PASSWORD, ADMIN_EMAILS (and SMTP for production)
+cd docker
+cp ../.env.example .env        # then set SECRET_KEY, POSTGRES_PASSWORD, ADMIN_EMAILS (and SMTP for production)
 docker compose --profile dev up --build
 ```
 
@@ -85,17 +86,17 @@ sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable
 ```
 
 Also open ports 80 and 443 in the hosting provider's own firewall, if it has one. The commands below use
-`docker compose` and run in `deploy/docker`; put `sudo` in front unless your user is in the `docker` group.
+`docker compose` and run in the `docker` folder; put `sudo` in front unless your user is in the `docker` group.
 
 ### 4. Configure
 
 ```bash
-git clone https://github.com/grobolsek/varsis-app.git && cd varsis-app/deploy/docker
-cp ../../.env.example .env
+git clone https://github.com/grobolsek/varsis-app.git && cd varsis-app/docker
+cp ../.env.example .env
 openssl rand -hex 32     # run twice: one value for SECRET_KEY, one for POSTGRES_PASSWORD
 ```
 
-Set these in `.env` (in `deploy/docker`):
+Set these in `.env` (in the `docker` folder):
 
 | Variable | Value |
 |---|---|
@@ -136,16 +137,32 @@ Other people sign up themselves; you approve them under account menu → **Admin
 ## Updating
 
 ```bash
-git pull                     # in deploy/docker
+git pull                     # in the docker folder
 docker compose up -d --build
 ```
 
 If your `music` and `covers` folders are from before the backend ran as user 10001 (they belong to root), give them
 to it once: `sudo chown -R 10001:10001 /varsis/music /varsis/covers` (your `DATA_DIR`).
 
+## Monitoring (work in progress)
+
+`compose.monitoring.yml` adds Prometheus, Grafana and exporters. It isn't usable yet: Prometheus' configuration
+(`monitoring/prometheus/`) is still missing. The backend gets every variable in `.env`, so secrets of the other
+services live in files in `secrets/` next to the compose files (ignored by git). Grafana's admin password:
+
+```bash
+mkdir -p secrets
+openssl rand -base64 24 | tr -d '\n' > secrets/grafana_admin_password
+sudo chown 472 secrets/grafana_admin_password && sudo chmod 400 secrets/grafana_admin_password  # Grafana runs as UID 472
+```
+
+Grafana applies that password only when its database is first created. To change it later, write the new one
+to the file and run:
+`sudo cat secrets/grafana_admin_password | docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin`
+
 ## Backups
 
-All state is in `DATA_DIR` (`postgres`, `music`, `covers`, `caddy`) and in `deploy/docker/.env`.
+All state is in `DATA_DIR` (`postgres`, `music`, `covers`, `caddy`) and in `docker/.env`.
 
 ```bash
 docker compose exec -T db pg_dump -U varsis varsis | gzip > varsis-db-$(date +%F).sql.gz
@@ -158,7 +175,7 @@ then `docker compose up -d`.
 
 ## Moving to another server
 
-1. Do steps 3 and 4 on the new server, but copy the old `deploy/docker/.env` over instead of writing a new one
+1. Do steps 3 and 4 on the new server, but copy the old `docker/.env` over instead of writing a new one
    (`POSTGRES_PASSWORD` has to match the copied database).
 2. On the old server: `docker compose down`.
 3. Copy the whole `DATA_DIR` to the same path on the new server, as root so that file owners are kept:

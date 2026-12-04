@@ -4,10 +4,10 @@ Self-hosted lossless music server: FastAPI + SQLAlchemy + PostgreSQL, Vue + Tail
 
 ## Deployment
 
-| How | Guide |
-|---|---|
-| A VM set up by cloud-init (our production server), or by Vagrant (development) | [deploy/README.md](deploy/README.md) |
-| Docker Compose (on your computer, or on a server with HTTPS) | [deploy/docker/README.md](deploy/docker/README.md) |
+Docker Compose, on your computer or on a server with HTTPS: [docker/README.md](docker/README.md).
+
+The cloud-init and Vagrant setups were removed (6049c8f); [docs/README.md](docs/README.md) still describes the
+cloud-init deployment as it was.
 
 ## How it works
 
@@ -35,4 +35,4 @@ cd backend && uv run uvicorn app.main:app --reload   # :8000 (use localhost URLs
 cd frontend && npm run dev                            # :5173, proxies /api to :8000
 ```
 
-The backend needs a PostgreSQL, and Mailpit for the mails: `docker compose up -d db mailpit` in `deploy/docker`.
+The backend needs a PostgreSQL, and Mailpit for the mails: `docker compose up -d db mailpit` in `docker`.
