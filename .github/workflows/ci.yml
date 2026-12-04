@@ -43,7 +43,9 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv has no major-version tags after v7 (no @v10), only releases: pinned to the commit of one. Dependabot
+      # updates the hash and the version comment together.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Tests
         run: uv run --frozen pytest
         env:
