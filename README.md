@@ -4,7 +4,9 @@ Self-hosted lossless music server: FastAPI + SQLAlchemy + PostgreSQL, Vue + Tail
 
 ## Deployment
 
-Docker Compose, on your computer or on a server with HTTPS: [docker/README.md](docker/README.md).
+Docker Compose, on your computer or on a server with HTTPS: [docker/README.md](docker/README.md). It also covers
+monitoring (Prometheus, Alertmanager, Grafana; alerts and what to do: [monitoring/runbooks.md](monitoring/runbooks.md))
+and the security logs.
 
 The cloud-init and Vagrant setups were removed (6049c8f); [docs/README.md](docs/README.md) still describes the
 cloud-init deployment as it was.
@@ -36,3 +38,7 @@ cd frontend && npm run dev                            # :5173, proxies /api to :
 ```
 
 The backend needs a PostgreSQL, and Mailpit for the mails: `docker compose up -d db mailpit` in `docker`.
+
+Tests (security log and metrics; they need a PostgreSQL they may write to, see `backend/tests/conftest.py`):
+`cd backend && TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest`. CI runs them and checks the monitoring
+configuration (`.github/workflows/ci.yml`).

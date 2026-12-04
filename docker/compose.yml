@@ -1,5 +1,10 @@
 # Run in this folder, with your settings in .env next to this file (cp ../.env.example .env). See README.md.
-# All data lives in folders under DATA_DIR (default /varsis): postgres, music, covers.
+# All data lives in folders under DATA_DIR (default /varsis): postgres, music, covers. Logs kept longer than
+# docker logs (the security log; Caddy's access and WAF logs) are in LOG_DIR (default /var/log/varsis).
+
+# Containers are called varsis-backend-1 and so on, wherever the repo is checked out. Without a name, Compose would use
+# the folder's ("docker"). Changing it on a running server: README.md, "Updating".
+name: varsis
 
 # Every container's log rotates (5 files of 10 MB each). Docker's default json-file driver never deletes anything
 # and can fill the disk. A changed logging setting applies when the container is recreated (docker compose up -d).
@@ -14,6 +19,7 @@ services:
     image: postgres:17
     restart: unless-stopped
     logging: *logging
+    networks: [db]
     environment:
       POSTGRES_USER: varsis
       # Only used when the database volume is first created. To change it later, also run
@@ -30,14 +36,29 @@ services:
     build: ../backend
     restart: unless-stopped
     logging: *logging
-    env_file: .env
+    networks: [app, db]
+    # Only the backend's own settings, by name: a name without a value is taken from .env, or left out when .env
+    # doesn't set it (the backend's default applies). env_file would hand it every variable in .env.
     environment:
-      DATABASE_URL: postgresql+asyncpg://varsis:${POSTGRES_PASSWORD}@db:5432/varsis
+      - DATABASE_URL=postgresql+asyncpg://varsis:${POSTGRES_PASSWORD}@db:5432/varsis
+      - SECRET_KEY
+      - APP_URL
+      - ADMIN_EMAILS
+      - DEFAULT_QUOTA_GB
+      - SMTP_HOST
+      - SMTP_PORT
+      - SMTP_USER
+      - SMTP_PASS
+      - SMTP_FROM
+      - SMTP_TLS
+      - SECURITY_LOG_KEY
+      - SECURITY_LOG_FILE=/var/log/varsis/security.log
     depends_on:
       db: { condition: service_healthy }
     volumes:
       - ${DATA_DIR:-/varsis}/music:/music
       - ${DATA_DIR:-/varsis}/covers:/covers
+      - ${LOG_DIR:-/var/log/varsis}/backend:/var/log/varsis # owned by UID 10001 (README.md)
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 10s
@@ -46,6 +67,7 @@ services:
     build: ../frontend
     restart: unless-stopped
     logging: *logging
+    networks: [edge, app]
     ports: ["127.0.0.1:8080:80"]
     depends_on: [backend]
 
@@ -56,5 +78,12 @@ services:
     profiles: [dev]
     restart: unless-stopped
     logging: *logging
+    networks: [app]
     ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
 
+# Each container is only on the networks of the containers it talks to, so a broken-into one reaches little else.
+networks:
+  edge: # Caddy -> nginx (compose.https.yml)
+  app: # nginx -> backend, backend -> Mailpit
+  db: # backend -> PostgreSQL. No way out to the internet
+    internal: true

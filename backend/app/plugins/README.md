@@ -18,4 +18,12 @@ Plugin folders are not part of this repository (git ignores them). They come fro
       plugins: ../my-plugins/backend
   ```
 
+**Settings:** in `docker/compose.yml` the backend container only gets the app's own variables, by name. A plugin
+that reads its own (`PROWLARR_URL`…) adds them to the backend's `environment` in its compose file or an override file.
+
+**Metrics and security events:** a plugin may define Prometheus metrics (`prometheus_client`) named
+`varsis_<plugin>_…`, with labels that never hold user ids, emails, file names or IP addresses (see `app/metrics.py`),
+and write security events with `app.audit.event()`. A `Limiter` gets a name for its metric and log lines:
+`Limiter(5, 3600, "<plugin>_search")`.
+
 A plugin usually has a second half for the web app: see `frontend/src/plugins/README.md`.

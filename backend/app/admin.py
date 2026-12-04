@@ -4,6 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from . import audit
 from .account import remove_user
 from .auth import AdminUser
 from .config import settings
@@ -101,6 +102,14 @@ async def update_user(user_id: int, data: UserPatch, db: SessionDep, admin: Admi
         raise HTTPException(404, "User not found")
     if user.id == admin.id and (data.is_admin is False or data.is_disabled or data.is_approved is False):
         raise HTTPException(400, "You can't remove your own admin rights or access")
+    # What really changes, for the security log: field -> new value.
+    changes = {
+        field: getattr(data, field)
+        for field in ("is_approved", "is_disabled", "is_admin")
+        if getattr(data, field) is not None and getattr(data, field) != getattr(user, field)
+    }
+    if "quota" in data.model_fields_set and data.quota != user.quota:
+        changes["quota"] = data.quota
     if data.is_approved and not user.is_approved:
         user.is_verified = True  # the admin vouches for the account
         tasks.add_task(
@@ -116,6 +125,13 @@ async def update_user(user_id: int, data: UserPatch, db: SessionDep, admin: Admi
         user.quota = data.quota
         user.storage_requested = False  # answered
     await db.commit()
+    if "is_admin" in changes:
+        is_admin = changes.pop("is_admin")
+        audit.event(
+            "privilege_permissions_changed", "CRITICAL", actor_id=admin.id, target_id=user.id, is_admin=is_admin
+        )
+    if changes:
+        audit.event("user_updated", "WARN", actor_id=admin.id, target_id=user.id, changes=changes)
     return (await _users(db, user.id))[0]
 
 
@@ -136,4 +152,4 @@ async def delete_user(user_id: int, db: SessionDep, admin: AdminUser):
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(404, "User not found")
-    await remove_user(db, user)
+    await remove_user(db, user, actor_id=admin.id)

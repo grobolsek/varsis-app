@@ -1,0 +1,170 @@
+# Alert rules. Each alert is about something users notice (errors, slowness, the site down, a full disk) or the alerting
+# itself, needs an action, and links to what to do: monitoring/runbooks.md. Causes (CPU, memory of a container) belong
+# on dashboards. Security alerts (failed logins, the WAF) come from the security logs, not from here.
+#
+# Traffic is low, so ratios also need a minimum number of requests: otherwise one error among three requests would be
+# a "33 % error rate". Severity: critical goes by email and push, warning by email, info by email in the morning.
+# Tested by monitoring/prometheus/tests/alerts_test.yml.
+groups:
+  - name: availability
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) doesn't answer Prometheus"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#targetdown
+
+      - alert: BackendHighErrorRate
+        expr: |
+          sum by (job) (rate(http_requests_total{job="backend",status="5xx"}[5m]))
+            / sum by (job) (rate(http_requests_total{job="backend"}[5m])) > 0.05
+          and sum by (job) (rate(http_requests_total{job="backend"}[5m])) > 0.05
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the backend's answers are server errors (5xx)"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#backendhigherrorrate
+
+      # Uploads are left out: their time is mostly the transfer. Streams and downloads count until the first byte.
+      - alert: BackendSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(http_request_duration_seconds_bucket{job="backend",handler!="/api/upload"}[5m]))
+          ) > 1
+          and sum by (job) (rate(http_request_duration_seconds_count{job="backend",handler!="/api/upload"}[5m])) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "5 % of the backend's answers take longer than {{ $value | humanizeDuration }}"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#backendslow
+
+      # caddy_http_requests_total has no status code label; the duration histogram has (`code`).
+      - alert: CaddyHighErrorRate
+        expr: |
+          sum by (job) (rate(caddy_http_request_duration_seconds_count{code=~"5.."}[5m]))
+            / sum by (job) (rate(caddy_http_request_duration_seconds_count[5m])) > 0.05
+          and sum by (job) (rate(caddy_http_request_duration_seconds_count[5m])) > 0.05
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the answers visitors get are server errors (5xx)"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#caddyhigherrorrate
+
+  - name: host
+    rules:
+      # Every disk, not only DATA_DIR's: a full system disk stops Docker too. The 30 % condition keeps a big album
+      # upload (a steep drop for a few minutes) from looking like a disk that fills within a day.
+      - alert: DiskFillsIn24h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"}[6h], 24 * 3600) < 0
+          and node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"} < 0.3
+          and node_filesystem_readonly{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"} == 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "The disk of {{ $labels.mountpoint }} will be full within 24 hours"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#diskfillsin24h
+
+      - alert: DiskAlmostFull
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs",mountpoint!~"/boot.*"} < 0.10
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of the disk of {{ $labels.mountpoint }} is free"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#diskalmostfull
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of the server's memory is available"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#hostmemorylow
+
+  - name: database
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The exporter can't connect to PostgreSQL"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#postgresdown
+
+      - alert: PostgresConnectionsHigh
+        expr: sum by (job) (pg_stat_activity_count) / max by (job) (pg_settings_max_connections) > 0.8
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL uses {{ $value | humanizePercentage }} of its connections"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#postgresconnectionshigh
+
+  - name: app
+    rules:
+      - alert: MailSendingFails
+        expr: increase(varsis_mail_sent_total{result="error"}[30m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The app couldn't send some emails (sign-up and password links) in the last 30 minutes"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#mailsendingfails
+
+      - alert: UsersWaitingForApproval
+        expr: varsis_users{state="pending"} > 0
+        for: 24h
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $value }} account(s) have been waiting for an admin's approval for a day"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#userswaitingforapproval
+
+  # Problems of the monitoring itself. A server that is down altogether can't report anything: the Watchdog alert
+  # and an uptime check from outside cover that.
+  - name: monitoring
+    rules:
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[15m]) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus fails to evaluate some alert rules"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#prometheusrulefailures
+
+      - alert: PrometheusTSDBCompactionsFailing
+        expr: increase(prometheus_tsdb_compactions_failed_total[3h]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus can't compact its stored data"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#prometheustsdbcompactionsfailing
+
+      - alert: PrometheusNotificationsFailing
+        expr: rate(prometheus_notifications_errors_total[5m]) > 0
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus can't hand alerts to Alertmanager"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#prometheusnotificationsfailing
+
+      # Sent over the other channel (alertmanager.yml): if email fails, an email about it would never arrive.
+      # Counts failed attempts. alertmanager_notifications_failed_total only counts a notification once its retries
+      # run out, at the end of the group interval (5 min): the gaps between those steps would keep resetting `for`.
+      # 10m spans two group intervals, so an error that isn't retried (tried again only at the next interval) counts
+      # as lasting too.
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (integration) (increase(alertmanager_notification_requests_failed_total[10m])) > 0
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: "Alertmanager can't send alerts by {{ $labels.integration }}"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#alertmanagernotificationsfailing
+
+      # Always firing. Alertmanager passes it to an outside heartbeat service, which warns when it stops arriving.
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: "Alerting works (this alert always fires)"
+          runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#watchdog

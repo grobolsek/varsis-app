@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     music_dir: str = "/music"
     covers_dir: str = "/covers"
 
+    # Security events (audit.py): one JSON line each, written to this file; empty writes them to stderr.
+    security_log_file: str = ""
+    # Key for the pseudonyms of unknown email addresses in that log. Empty: one derived from SECRET_KEY.
+    security_log_key: str = ""
+
     @field_validator("secret_key")
     @classmethod
     def strong_secret(cls, v: str) -> str:

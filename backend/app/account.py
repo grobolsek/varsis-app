@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import plugins
+from . import audit, plugins
 from .auth import (
     CurrentUser,
     Email,
@@ -61,6 +61,7 @@ async def check_password(user: User, password: str):
     """
     login_email.hit(user.email)  # same limit as logging in, so a stolen session can't guess the password
     if not await verify_password(password, user.password_hash):
+        audit.event("authn_reauth_fail", "WARN", user_id=user.id)  # `path` says which change was asked for
         raise HTTPException(400, "Your current password is wrong")
 
 
@@ -101,6 +102,7 @@ async def change_password(data: PasswordChange, response: Response, db: SessionD
     user.password_hash = await hash_password(data.new)
     user.session_version += 1  # logs out other devices
     await db.commit()
+    audit.event("authn_password_change", "WARN", user_id=user.id, via="settings")
     start_session(response, user)  # but keeps this one logged in
     return {"detail": "Password changed. Your other devices were logged out."}
 
@@ -133,6 +135,7 @@ async def change_email(data: EmailChange, request: Request, db: SessionDep, user
     if await db.scalar(select(User.id).where(User.email == email)):
         raise HTTPException(400, "That email is already used by another account")
     token = email_tokens.dumps({"uid": user.id, "from": user.email, "email": email})
+    audit.event("authn_token_created", "WARN", user_id=user.id, token_type="email_change")
     tasks.add_task(
         send_mail,
         email,
@@ -157,6 +160,7 @@ async def logout_everywhere(response: Response, db: SessionDep, user: CurrentUse
     """
     user.session_version += 1  # every cookie handed out so far carries the old number and stops working
     await db.commit()
+    audit.event("authn_token_revoked", "WARN", user_id=user.id, sessions="all")
     end_session(response)
     return {"detail": "Logged out on all devices"}
 
@@ -167,19 +171,24 @@ class AccountDelete(BaseModel):
     password: PasswordIn
 
 
-async def remove_user(db: AsyncSession, user: User):
+async def remove_user(db: AsyncSession, user: User, *, actor_id: int):
     """Delete an account and its playlists. Its uploads stay in the library, without an uploader. Commits.
+
+    Writes `user_deleted` to the security log: WARN, CRITICAL when the account was an admin's.
 
     Args:
         db: Database session.
         user: The account to delete.
+        actor_id: Who deletes it: the account's own user, or an admin.
     """
+    user_id, was_admin = user.id, user.is_admin  # the object is gone after the delete
     for delete_user in plugins.each("delete_user"):  # e.g. stop what the user has running
-        await delete_user(db, user.id)
+        await delete_user(db, user_id)
     # tracks.uploaded_by has no ON DELETE rule, so the database would refuse the delete while tracks point here.
-    await db.execute(update(Track).where(Track.uploaded_by == user.id).values(uploaded_by=None))
+    await db.execute(update(Track).where(Track.uploaded_by == user_id).values(uploaded_by=None))
     await db.delete(user)  # the database deletes the playlists along with it
     await db.commit()
+    audit.event("user_deleted", "CRITICAL" if was_admin else "WARN", actor_id=actor_id, target_id=user_id)
 
 
 @router.post("/delete", status_code=204)
@@ -201,7 +210,7 @@ async def delete_account(data: AccountDelete, response: Response, db: SessionDep
     other_admin = select(User.id).where(User.is_admin, ~User.is_disabled, User.id != user.id).limit(1)
     if user.is_admin and not await db.scalar(other_admin):
         raise HTTPException(400, "You are the only admin. Make someone else an admin first.")
-    await remove_user(db, user)
+    await remove_user(db, user, actor_id=user.id)
     end_session(response)
 
 
