@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../api'
+import { api, linkToken } from '../api'
 import AuthLayout, { button, input } from '../components/AuthLayout.vue'
 
 const route = useRoute()
@@ -16,7 +16,7 @@ async function submit() {
   if (password.value !== repeat.value) return (error.value = "The passwords don't match")
   busy.value = true
   try {
-    const body = { token: route.query.token || '', password: password.value }
+    const body = { token: linkToken(route), password: password.value }
     done.value = (await api('/auth/reset-password', { method: 'POST', body })).detail
   } catch (e) {
     error.value = e.message

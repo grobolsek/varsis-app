@@ -60,7 +60,7 @@ class Settings(BaseSettings):
         Returns:
             The address without a trailing slash.
         """
-        return v.rstrip("/")  # links are built as f"{app_url}/verify?..."
+        return v.rstrip("/")  # links are built as f"{app_url}/verify#token=..."
 
     @model_validator(mode="after")
     def smtp_login_needs_tls(self):

@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../api'
+import { api, linkToken } from '../api'
 import AuthLayout, { button } from '../components/AuthLayout.vue'
 import { useAuth } from '../stores/auth'
 
@@ -13,7 +13,7 @@ const ok = ref(false)
 
 onMounted(async () => {
   try {
-    message.value = (await api(`/auth/confirm-email?token=${encodeURIComponent(route.query.token || '')}`, { method: 'POST' })).detail
+    message.value = (await api('/auth/confirm-email', { method: 'POST', body: { token: linkToken(route) } })).detail
     ok.value = true
     if (auth.user) auth.refresh().catch(() => {})
   } catch (e) {

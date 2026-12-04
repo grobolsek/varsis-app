@@ -75,8 +75,18 @@ class EmailIn(BaseModel):
 class NewPassword(BaseModel):
     """Password reset: the token from the emailed link and the new password."""
 
-    token: str
+    token: str = Field(max_length=1000)
     password: Password
+
+
+class LinkToken(BaseModel):
+    """The token from an emailed link.
+
+    It comes in the request body: email links carry it after "#", which browsers never send to a server, so it
+    never shows up in a URL, a Referer header or an access log.
+    """
+
+    token: str = Field(max_length=1000)
 
 
 async def hash_password(password: str) -> str:
@@ -268,7 +278,7 @@ async def send_verification(email: str):
     Args:
         email: The address to verify.
     """
-    link = f"{settings.app_url}/verify?token={verify_tokens.dumps(email)}"
+    link = f"{settings.app_url}/verify#token={verify_tokens.dumps(email)}"  # after "#": see LinkToken
     await send_mail(email, "Verify your Varsis account", f"Confirm your email: {link}\n\nThe link works for 24 hours.")
 
 
@@ -325,13 +335,13 @@ async def register(data: Credentials, request: Request, db: SessionDep, tasks: B
 
 
 @router.post("/verify")
-async def verify(token: str, db: SessionDep, tasks: BackgroundTasks):
+async def verify(data: LinkToken, db: SessionDep, tasks: BackgroundTasks):
     """Mark an email as verified: the link from the sign-up email.
 
     The first time, the admins are emailed that an account is waiting, unless it is approved already.
 
     Args:
-        token: The token from the link.
+        data: The token from the link.
         db: Database session.
         tasks: Sends the emails after the response has gone out.
 
@@ -342,7 +352,7 @@ async def verify(token: str, db: SessionDep, tasks: BackgroundTasks):
         HTTPException: 400 when the link is forged or older than 24 hours, or its account no longer exists.
     """
     try:
-        email = verify_tokens.loads(token, max_age=DAY)
+        email = verify_tokens.loads(data.token, max_age=DAY)
     except BadSignature:  # includes SignatureExpired
         raise invalid_link()
     user = await db.scalar(select(User).where(User.email == email)) if isinstance(email, str) else None
@@ -479,7 +489,7 @@ async def forgot_password(data: EmailIn, request: Request, db: SessionDep, tasks
             send_mail,
             email,
             "Reset your Varsis password",
-            f"Set a new password: {settings.app_url}/reset-password?token={token}\n\n"
+            f"Set a new password: {settings.app_url}/reset-password#token={token}\n\n"
             "The link works for 1 hour. If you didn't ask for this, you can ignore this email.",
         )
     return {"detail": "If an account with that email exists, we sent it a link to reset the password."}
@@ -516,11 +526,11 @@ async def reset_password(data: NewPassword, db: SessionDep):
 
 
 @router.post("/confirm-email")
-async def confirm_email(token: str, db: SessionDep):
+async def confirm_email(data: LinkToken, db: SessionDep):
     """Second step of changing the email (account settings): the link sent to the new address.
 
     Args:
-        token: The token from the link.
+        data: The token from the link.
         db: Database session.
 
     Returns:
@@ -531,7 +541,7 @@ async def confirm_email(token: str, db: SessionDep):
             account has taken the address meanwhile.
     """
     try:
-        claims = email_tokens.loads(token, max_age=DAY)
+        claims = email_tokens.loads(data.token, max_age=DAY)
     except BadSignature:
         raise invalid_link()
     user = await db.get(User, claims["uid"])

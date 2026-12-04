@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../api'
+import { api, linkToken } from '../api'
 import AuthLayout, { button } from '../components/AuthLayout.vue'
 
 const route = useRoute()
@@ -11,7 +11,7 @@ const approved = ref(false)
 
 onMounted(async () => {
   try {
-    const res = await api(`/auth/verify?token=${encodeURIComponent(route.query.token || '')}`, { method: 'POST' })
+    const res = await api('/auth/verify', { method: 'POST', body: { token: linkToken(route) } })
     message.value = res.detail
     approved.value = res.approved
     ok.value = true

@@ -31,6 +31,11 @@ export async function api(path, { method = 'GET', body, form } = {}) {
   return res.status === 204 ? null : res.json()
 }
 
+// The token of an emailed link (verify, reset password, confirm email). Links carry it after "#", which the
+// browser never sends to a server, so it stays out of URLs, Referer headers and access logs. Links mailed before
+// that change have it in the query string; they expire after 24 hours, so that fallback can go later.
+export const linkToken = (route) => new URLSearchParams(route.hash.slice(1)).get('token') || route.query.token || ''
+
 export const streamUrl = (id) => `/api/tracks/${id}/stream`
 export const coverUrl = (album) => (album?.cover ? `/api/covers/${album.cover}` : null)
 // A track's picture: its own (tracks without an album have one), else its album's cover.

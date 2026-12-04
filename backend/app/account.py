@@ -137,7 +137,7 @@ async def change_email(data: EmailChange, request: Request, db: SessionDep, user
         send_mail,
         email,
         "Confirm your new Varsis email",
-        f"Confirm {email} as the email of your Varsis account: {settings.app_url}/confirm-email?token={token}\n\n"
+        f"Confirm {email} as the email of your Varsis account: {settings.app_url}/confirm-email#token={token}\n\n"
         "The link works for 24 hours. If you didn't ask for this, you can ignore this email.",
     )
     return {"detail": f"We sent a confirmation link to {email}. Your email changes when you open it."}
