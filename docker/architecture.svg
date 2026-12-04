@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1262" height="560" viewBox="0 0 1262 560" role="img" aria-label="Request path: the browser connects to Caddy on ports 80 and 443. Caddy terminates TLS, runs the Coraza WAF and proxies to the frontend nginx container on port 80. nginx serves the Vue files itself and proxies /api to uvicorn on port 8000 in the backend container, which runs FastAPI and queries PostgreSQL on port 5432. The backend sends email to Mailpit in development. Caddy, backend and Postgres keep their data in folders under DATA_DIR on the host.">
+  <style>
+    text { font-family: "IBM Plex Sans", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #17212b; }
+    .t { font-size: 15px; font-weight: 600; }
+    .m, .lbl { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #5b6873; }
+    .lbl { fill: #0b6e86; }
+    .box { fill: #ffffff; stroke: #17212b; stroke-width: 1.3; }
+    .inner { fill: #e1f0f4; stroke: #0b6e86; stroke-width: 1; }
+    .inner2 { fill: #ffffff; stroke: #0b6e86; stroke-width: 1; }
+    .host { fill: none; stroke: #c9d2d9; stroke-width: 1.5; stroke-dasharray: 6 5; }
+    .req { stroke: #0b6e86; stroke-width: 2; fill: none; }
+    .dev { fill: #fbf0e2; stroke: #a3590b; stroke-width: 1.3; stroke-dasharray: 5 4; }
+    .devline { stroke: #a3590b; stroke-width: 1.6; stroke-dasharray: 5 4; fill: none; }
+    .vol { fill: #f5f7f8; stroke: #6c7a86; stroke-width: 1; }
+    .volline { stroke: #6c7a86; stroke-width: 1.5; stroke-dasharray: 2 4; fill: none; }
+    .rule { stroke: #c9d2d9; stroke-width: 1; }
+    .hi { fill: #0b6e86; font-weight: 600; }
+  </style>
+  <rect width="1262" height="560" fill="#ffffff"/>
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#0b6e86"/>
+            </marker>
+            <marker id="arrdev" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#a3590b"/>
+            </marker>
+          </defs>
+
+          <!-- Host boundary -->
+          <rect class="host" x="150" y="30" width="1100" height="516" rx="12"/>
+          <text class="m" x="166" y="54">DOCKER HOST · one compose network: containers reach each other by service name</text>
+          <text class="m" x="1234" y="54" text-anchor="end">only caddy publishes ports to the outside</text>
+
+          <!-- Browser -->
+          <rect class="box" x="12" y="160" width="112" height="80" rx="8"/>
+          <text class="t" x="68" y="196" text-anchor="middle">Browser</text>
+          <text class="m" x="68" y="214" text-anchor="middle">https://DOMAIN</text>
+
+          <!-- Browser -> caddy -->
+          <line class="req" x1="124" y1="200" x2="194" y2="200" marker-end="url(#arr)"/>
+          <text class="lbl" x="160" y="174" text-anchor="middle">:80 :443</text>
+          <text class="lbl" x="160" y="188" text-anchor="middle">tcp + udp</text>
+
+          <!-- caddy -->
+          <rect class="box" x="196" y="96" width="196" height="210" rx="8"/>
+          <text class="t" x="212" y="122">caddy</text>
+          <text class="m" x="212" y="140">caddy 2.11.9 + coraza plugin</text>
+          <line class="rule" x1="208" y1="150" x2="380" y2="150"/>
+          <text x="212" y="172">Let's Encrypt cert, auto-renew</text>
+          <text x="212" y="191">http → https redirect</text>
+          <text x="212" y="210">HTTP/3 over UDP 443</text>
+          <text class="hi" x="212" y="229">Coraza WAF + OWASP CRS</text>
+          <text x="212" y="248">zstd / gzip compression</text>
+          <text x="212" y="267">HSTS 1 year, hides Server</text>
+          <text x="212" y="286">reverse_proxy frontend:80</text>
+
+          <!-- caddy -> nginx -->
+          <line class="req" x1="392" y1="200" x2="480" y2="200" marker-end="url(#arr)"/>
+          <text class="lbl" x="436" y="174" text-anchor="middle">plain HTTP</text>
+          <text class="lbl" x="436" y="188" text-anchor="middle">frontend:80</text>
+
+          <!-- nginx / frontend -->
+          <rect class="box" x="482" y="96" width="196" height="210" rx="8"/>
+          <text class="t" x="498" y="122">frontend</text>
+          <text class="m" x="498" y="140">nginx:alpine + built Vue app</text>
+          <line class="rule" x1="494" y1="150" x2="666" y2="150"/>
+          <text x="498" y="172">/ → Vue files from disk</text>
+          <text x="498" y="191">unknown path → index.html</text>
+          <text class="hi" x="498" y="210">/api/ → backend:8000</text>
+          <text x="498" y="229">uploads ≤ 2 GB, streamed</text>
+          <text x="498" y="248">other bodies ≤ 1 MB</text>
+          <text x="498" y="267">nosniff, no framing headers</text>
+          <text x="498" y="286">client IP → X-Real-IP</text>
+
+          <!-- nginx -> backend -->
+          <line class="req" x1="678" y1="200" x2="778" y2="200" marker-end="url(#arr)"/>
+          <text class="lbl" x="723" y="174" text-anchor="middle">/api/* only</text>
+          <text class="lbl" x="723" y="188" text-anchor="middle">backend:8000</text>
+
+          <!-- backend -->
+          <rect class="box" x="768" y="96" width="216" height="210" rx="8"/>
+          <text class="t" x="784" y="122">backend</text>
+          <text class="m" x="784" y="140">python:3.13-slim + uv</text>
+          <rect class="inner" x="780" y="150" width="192" height="122" rx="6"/>
+          <text x="792" y="170" style="font-weight:600">uvicorn  :8000</text>
+          <text class="m" x="792" y="186">ASGI server, asyncio loop</text>
+          <rect class="inner2" x="792" y="196" width="168" height="66" rx="5"/>
+          <text x="802" y="215" style="font-weight:600">FastAPI  app.main:app</text>
+          <text class="m" x="802" y="233">auth  account  admin</text>
+          <text class="m" x="802" y="249">library  playlists  plugins</text>
+          <text class="m" x="784" y="292">health: GET /api/health</text>
+
+          <!-- backend -> db -->
+          <line class="req" x1="984" y1="200" x2="1072" y2="200" marker-end="url(#arr)"/>
+          <text class="lbl" x="1028" y="174" text-anchor="middle">SQL, asyncpg</text>
+          <text class="lbl" x="1028" y="188" text-anchor="middle">db:5432</text>
+
+          <!-- db -->
+          <rect class="box" x="1074" y="96" width="160" height="210" rx="8"/>
+          <text class="t" x="1090" y="122">db</text>
+          <text class="m" x="1090" y="140">postgres:17</text>
+          <line class="rule" x1="1086" y1="150" x2="1222" y2="150"/>
+          <text x="1090" y="172">users, albums,</text>
+          <text x="1090" y="191">tracks, playlists</text>
+          <text x="1090" y="229">healthcheck:</text>
+          <text class="m" x="1090" y="246">pg_isready</text>
+          <text x="1090" y="267">backend waits until</text>
+          <text x="1090" y="286">db is healthy</text>
+
+          <!-- backend -> mailpit (dev) -->
+          <path class="devline" d="M 820 306 V 422 H 682" marker-end="url(#arrdev)"/>
+          <text class="m devtxt" x="752" y="400" text-anchor="middle" style="fill:#a3590b">email (SMTP)</text>
+          <text class="m devtxt" x="752" y="414" text-anchor="middle" style="fill:#a3590b">mailpit:1025</text>
+
+          <!-- mailpit -->
+          <rect class="dev" x="482" y="378" width="196" height="88" rx="8"/>
+          <text class="t" x="498" y="403">mailpit</text>
+          <text class="m" x="666" y="403" text-anchor="end" style="fill:#a3590b">--profile dev</text>
+          <text x="498" y="424">catches every sent email</text>
+          <text class="m" x="498" y="443">SMTP :1025 · web UI :8025</text>
+          <text class="m" x="498" y="458">both on 127.0.0.1 only</text>
+
+          <!-- Volumes -->
+          <line class="volline" x1="294" y1="306" x2="294" y2="486"/>
+          <rect class="vol" x="196" y="486" width="196" height="44" rx="6"/>
+          <text class="m" x="212" y="504" style="fill:#17212b">DATA_DIR/caddy → /data</text>
+          <text class="m" x="212" y="520">TLS certificates</text>
+
+          <line class="volline" x1="930" y1="306" x2="930" y2="486"/>
+          <rect class="vol" x="768" y="486" width="216" height="44" rx="6"/>
+          <text class="m" x="784" y="504" style="fill:#17212b">DATA_DIR/music, /covers</text>
+          <text class="m" x="784" y="520">audio files, cover art</text>
+
+          <line class="volline" x1="1154" y1="306" x2="1154" y2="486"/>
+          <rect class="vol" x="1074" y="486" width="160" height="44" rx="6"/>
+          <text class="m" x="1090" y="504" style="fill:#17212b">DATA_DIR/postgres</text>
+          <text class="m" x="1090" y="520">database files</text>
+        </svg>

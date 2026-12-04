@@ -9,12 +9,24 @@
     metrics /metrics
 }
 
+format filter {
+	wrap json
+	request>uri query {
+		replace token REDACTED
+	}
+	request>headers>Referer delete
+}
+
 {$DOMAIN} {
   coraza_waf {
     load_owasp_crs
     directives `
       Include @coraza.conf-recommended
       Include @crs-setup.conf.example
+      SecRule REQUEST_FILENAME "@streq /api/upload" "id:1000,phase:1,pass,nolog,ctl:requestBodyAccess=Off"
+      SecRule REQUEST_FILENAME "@rx ^/api/(auth|account)/" "id:1001,phase:1,pass,nolog,\
+        ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.current,\
+        ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.new,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.token"
       Include @owasp_crs/*.conf
       SecRuleEngine On
     `

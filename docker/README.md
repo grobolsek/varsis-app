@@ -5,6 +5,13 @@ a server. Everything for it is in this folder: the compose files, the `Caddyfile
 Run every `docker compose` command **in this folder** (`deploy/docker`): Compose reads the `.env` next to the
 compose files, both for the `${...}` values in them and for the backend's settings.
 
+![Request path through the containers: Caddy (HTTPS, Coraza WAF) → frontend nginx (Vue files, /api proxy) → backend uvicorn + FastAPI → PostgreSQL, with Mailpit for dev email and the DATA_DIR folders on the host](architecture.svg)
+
+Every request goes through Caddy, then nginx. nginx serves the Vue app's files itself and passes only `/api/…` on to
+uvicorn in the backend container; only the backend talks to the database. Containers reach each other by service
+name (`frontend:80`, `backend:8000`, `db:5432`) on the compose network, and only Caddy publishes ports to the
+outside. Mailpit runs only with `--profile dev`.
+
 ## Run on your computer
 
 ```bash
