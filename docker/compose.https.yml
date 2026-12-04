@@ -1,11 +1,21 @@
 # Production add-on: Caddy in front of the app, with a Let's Encrypt certificate for DOMAIN (set it in .env).
 # Use it together with the base file:
-#   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+#   docker compose -f compose.yml -f compose.https.yml up -d --build
+# (or set COMPOSE_FILE=compose.yml:compose.https.yml in .env, see README.md).
 # Before the first start: DOMAIN's DNS record points at this server, and ports 80 and 443 are open.
+
+# Log rotation, as in compose.yml (YAML anchors don't reach across files).
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   caddy:
     build: ../caddy
     restart: unless-stopped
+    logging: *logging
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     ports:

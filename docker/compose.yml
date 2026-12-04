@@ -1,9 +1,19 @@
-# Run in this folder, with your settings in .env next to this file (cp ../../.env.example .env). See README.md.
+# Run in this folder, with your settings in .env next to this file (cp ../.env.example .env). See README.md.
 # All data lives in folders under DATA_DIR (default /varsis): postgres, music, covers.
+
+# Every container's log rotates (5 files of 10 MB each). Docker's default json-file driver never deletes anything
+# and can fill the disk. A changed logging setting applies when the container is recreated (docker compose up -d).
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   db:
     image: postgres:17
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: varsis
       # Only used when the database volume is first created. To change it later, also run
@@ -19,6 +29,7 @@ services:
   backend:
     build: ../backend
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://varsis:${POSTGRES_PASSWORD}@db:5432/varsis
@@ -34,6 +45,7 @@ services:
   frontend:
     build: ../frontend
     restart: unless-stopped
+    logging: *logging
     ports: ["127.0.0.1:8080:80"]
     depends_on: [backend]
 
@@ -43,5 +55,6 @@ services:
     image: axllent/mailpit:v1.33.0
     profiles: [dev]
     restart: unless-stopped
+    logging: *logging
     ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
 
