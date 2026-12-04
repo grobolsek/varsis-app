@@ -269,10 +269,10 @@ Kept 90 days, in `LOG_DIR` (default `/var/log/varsis`), one JSON object per line
 |---|---|
 | `backend/security.log` | The backend's security events: logins and failed logins, sign-ups, password and email changes, admin actions, refused access, rate limits. A new file each day (UTC) |
 | `caddy/access.log` | Every request: the visitor's address, method, path, status, time. `token` in a query string is replaced and the `Referer` header left out (old email links had their token there); cookies are redacted |
-| `caddy/waf.log` | The requests the WAF (Coraza with the OWASP Core Rule Set) matched, with the rule |
+| `caddy/waf.log` | The requests the WAF (Coraza with the OWASP Core Rule Set) matched: the rules, the URI with its query string and the matched value. Not filtered like the access log, but passwords and link tokens don't get there: the WAF doesn't inspect those fields, and links carry their token after `#`, which browsers never send |
 
-- **One request, every log:** Caddy gives each request an id (`request_id`, also in nginx's `docker compose logs
-  frontend` and in `security.log`): `sudo grep -h <id> /var/log/varsis/*/*.log`.
+- **One request, every log:** Caddy gives each request an id (`request_id`; `unique_id` in `waf.log`; also in
+  nginx's `docker compose logs frontend` and in `security.log`): `sudo grep -h <id> /var/log/varsis/*/*.log`.
 - **Never logged:** passwords, cookies, email-link tokens, request bodies, query strings (in the backend's log), and
   account email addresses (ids instead). An address without an account appears as `email_ref`, an HMAC of it that
   can't be reversed without `SECURITY_LOG_KEY` (or `SECRET_KEY`, when that isn't set).
