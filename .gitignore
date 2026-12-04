@@ -152,6 +152,8 @@ activemq-data/
 # Environments
 .env
 .envrc
+# Secret files for docker compose (docker/secrets/grafana_admin_password, ...)
+docker/secrets/
 .venv
 env/
 venv/

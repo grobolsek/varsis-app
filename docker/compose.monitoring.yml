@@ -1,19 +1,35 @@
+# Monitoring add-on (work in progress, see the monitoring issues): Prometheus, Grafana and exporters.
+# Secrets for these services go into files in secrets/ (next to this file, not in git), never into .env:
+# the backend gets every variable of .env (env_file in compose.yml).
+
+# Log rotation, as in compose.yml (YAML anchors don't reach across files).
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   prometheus:
     image: prom/prometheus:v3.5.0
     restart: unless-stopped
+    logging: *logging
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
     volumes:
       - ../monitoring/prometheus:/etc/prometheus:ro
       - ${DATA_DIR:-/varsis}/prometheus:/prometheus
 
   grafana:
-    image: grafana/grafana:12.1.0
+    image: grafana/grafana:12.4.16 # 12.1.0 lacked security fixes up to 12.1.10; 12.1 no longer gets them
     restart: unless-stopped
+    logging: *logging
     ports: ["127.0.0.1:3000:3000"] # reach it over an SSH tunnel: ssh -L 3000:localhost:3000 server
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?set GRAFANA_PASSWORD in .env}
+      # From a file instead of .env, which the backend also gets. Applied only when Grafana's database is first
+      # created; see README.md for changing it later.
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
+    secrets: [grafana_admin_password]
     volumes:
       - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ${DATA_DIR:-/varsis}/grafana:/var/lib/grafana
@@ -21,22 +37,33 @@ services:
   postgres-exporter:
     image: prometheuscommunity/postgres-exporter:v0.17.1
     restart: unless-stopped
+    logging: *logging
     environment:
       DATA_SOURCE_NAME: postgresql://varsis:${POSTGRES_PASSWORD}@db:5432/varsis?sslmode=disable
 
   node-exporter:
     image: prom/node-exporter:v1.13.1
     restart: unless-stopped
+    logging: *logging
     pid: host
     command: ["--path.rootfs=/host"]
     volumes: ["/:/host:ro,rslave"]
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    # Images moved from gcr.io to ghcr.io at v0.53 (gcr.io stopped at v0.52.1, so Dependabot never offered an
+    # update). v0.54+ also works with Docker 29's containerd image store, the default on fresh installs.
+    image: ghcr.io/google/cadvisor:v0.60.5
     restart: unless-stopped
+    logging: *logging
     privileged: true
+    devices: [/dev/kmsg]
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+
+secrets:
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password # readable by Grafana's user, UID 472 (docker/README.md)
