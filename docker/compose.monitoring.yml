@@ -99,7 +99,7 @@ services:
   cadvisor:
     # Images moved from gcr.io to ghcr.io at v0.53 (gcr.io stopped at v0.52.1, so Dependabot never offered an
     # update). v0.54+ also works with Docker 29's containerd image store, the default on fresh installs.
-    image: ghcr.io/google/cadvisor:v0.60.5
+    image: ghcr.io/google/cadvisor:v0.61.1
     restart: unless-stopped
     logging: *logging
     mem_limit: 256m
