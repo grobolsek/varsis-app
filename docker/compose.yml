@@ -16,7 +16,7 @@ x-logging: &logging
 
 services:
   db:
-    image: postgres:17
+    image: postgres:19
     restart: unless-stopped
     logging: *logging
     networks: [db]
