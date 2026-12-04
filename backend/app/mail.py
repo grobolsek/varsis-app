@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
+from .metrics import MAIL_SENT
 from .models import User
 
 log = logging.getLogger("varsis.mail")
@@ -39,7 +40,10 @@ async def send_mail(to: str, subject: str, body: str):
             start_tls=settings.smtp_tls and not implicit_tls,
         )
     except (aiosmtplib.SMTPException, OSError, ValueError):
+        MAIL_SENT.labels("error").inc()  # alert: MailSendingFails
         log.exception("could not send %r to %s", subject, to)
+    else:
+        MAIL_SENT.labels("ok").inc()
 
 
 async def admin_emails(db: AsyncSession) -> list[str]:

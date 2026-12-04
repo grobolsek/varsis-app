@@ -22,10 +22,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
-from . import audiotags, sidecars
+from . import audiotags, audit, sidecars
 from .auth import CurrentUser, storage_used
 from .config import settings
 from .db import SessionDep
+from .metrics import COVER_LOOKUP_SECONDS, COVER_LOOKUPS, UPLOAD_BYTES, UPLOAD_FILES, UPLOAD_SECONDS
 from .models import GB, Album, Artist, Track, User, track_artists
 
 router = APIRouter(prefix="/api", tags=["library"])
@@ -249,16 +250,27 @@ async def _musicbrainz_cover(artist: str, album: str) -> bytes | None:
         cover, or the lookup failed.
     """
     query = f"release:{_quoted(album)} AND artist:{_quoted(artist)}"
-    try:
-        async with httpx.AsyncClient(headers=UA, timeout=15, follow_redirects=True) as c:
-            r = await c.get("https://musicbrainz.org/ws/2/release/", params={"query": query, "fmt": "json", "limit": 1})
-            releases = r.json().get("releases") or []
-            if not releases:
-                return None
-            img = await c.get(f"https://coverartarchive.org/release/{releases[0]['id']}/front-500")
-            return img.content if img.status_code == 200 else None
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):  # network error or unexpected JSON
-        return None
+    with COVER_LOOKUP_SECONDS.time():
+        try:
+            async with httpx.AsyncClient(headers=UA, timeout=15, follow_redirects=True) as c:
+                params = {"query": query, "fmt": "json", "limit": 1}
+                r = await c.get("https://musicbrainz.org/ws/2/release/", params=params)
+                r.raise_for_status()
+                releases = r.json().get("releases") or []
+                if not releases:
+                    COVER_LOOKUPS.labels("not_found").inc()
+                    return None
+                img = await c.get(f"https://coverartarchive.org/release/{releases[0]['id']}/front-500")
+                if img.status_code == 404:  # the release has no front cover
+                    COVER_LOOKUPS.labels("not_found").inc()
+                    return None
+                img.raise_for_status()
+                COVER_LOOKUPS.labels("found").inc()
+                return img.content
+        # Network error, an error status (e.g. 503 when MusicBrainz is busy) or unexpected JSON.
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            COVER_LOOKUPS.labels("error").inc()
+            return None
 
 
 async def _fetch_cover(db: AsyncSession, album: Album, artist: str):
@@ -280,6 +292,18 @@ async def _fetch_cover(db: AsyncSession, album: Album, artist: str):
     await db.commit()
     await db.refresh(album)
     await _remove_unused_covers(db, {cover})
+
+
+class UnsupportedFormat(ValueError):
+    """A file whose extension isn't one of the formats in MIME."""
+
+
+class UnreadableAudio(ValueError):
+    """A file that mutagen doesn't recognise as audio."""
+
+
+class DuplicateTrack(ValueError):
+    """A file that is already in the library, byte for byte."""
 
 
 def import_error(e: Exception) -> str:
@@ -399,24 +423,25 @@ async def import_file(
         The new track.
 
     Raises:
-        ValueError: If the format isn't supported, the file isn't audio that can be read, or the same file is
-            already in the library.
+        UnsupportedFormat: If the format isn't supported.
+        UnreadableAudio: If the file isn't audio that can be read.
+        DuplicateTrack: If the same file is already in the library.
         mutagen.MutagenError: If the file is damaged.
         OSError: If the file can't be moved into the library.
     """
     ext = Path(original_name).suffix.lower().lstrip(".")
     if ext not in MIME:
-        raise ValueError(f"Unsupported format: .{ext}")
+        raise UnsupportedFormat(f"Unsupported format: .{ext}")
     audio = mutagen.File(src, easy=True)
     if audio is None:
-        raise ValueError("Not a readable audio file")
+        raise UnreadableAudio("Not a readable audio file")
     tags = audiotags.text_tags(audio, src)
     extras = extras or sidecars.Extras()
 
     size, content_hash = src.stat().st_size, await asyncio.to_thread(_sha256, src)
     if same := await _duplicate(db, size, content_hash):
         await db.commit()  # keeps the hashes that were worked out while looking
-        raise ValueError(f'Already in the library as "{same.title}"')
+        raise DuplicateTrack(f'Already in the library as "{same.title}"')
 
     def tag(key: str) -> str | None:
         """Get a tag from the file itself, else from the files next to it."""
@@ -543,6 +568,8 @@ async def own_track(db: AsyncSession, track_id: int, user: User) -> Track:
     """
     track = await get_track(db, track_id)
     if not user.is_admin and track.uploaded_by != user.id:
+        # The web app only offers this for the user's own tracks: someone is trying other ids.
+        audit.event("malicious_direct_reference", "WARN", user_id=user.id, target_id=track_id, object="track")
         raise HTTPException(403, "You can only change tracks you uploaded")
     return track
 
@@ -847,13 +874,32 @@ async def upload(request: Request, db: SessionDep, user: CurrentUser):
     incoming.mkdir(parents=True, exist_ok=True)
     # The form is read here instead of being a parameter: FastAPI would receive the whole upload (up to 2 GB,
     # written to disk) before checking the login and the storage limit above.
-    async with request.form(max_files=MAX_UPLOAD_FILES, max_fields=MAX_UPLOAD_FILES) as form:
-        files = [f for f in form.getlist("files") if isinstance(f, UploadFile)]
-        paths = [p for p in form.getlist("paths") if isinstance(p, str)]
-        if not files:
-            raise HTTPException(422, "No files were sent")
-        async with user_lock(user_id):  # two uploads at once would each see the same free space
-            return await _upload(db, files, paths, user_id, quota, incoming)
+    with UPLOAD_SECONDS.time():
+        async with request.form(max_files=MAX_UPLOAD_FILES, max_fields=MAX_UPLOAD_FILES) as form:
+            files = [f for f in form.getlist("files") if isinstance(f, UploadFile)]
+            paths = [p for p in form.getlist("paths") if isinstance(p, str)]
+            if not files:
+                raise HTTPException(422, "No files were sent")
+            async with user_lock(user_id):  # two uploads at once would each see the same free space
+                return await _upload(db, files, paths, user_id, quota, incoming)
+
+
+def _refused(e: Exception) -> str:
+    """Say why import_file() refused a file, as the `result` label of varsis_upload_files_total.
+
+    Args:
+        e: The error it raised.
+
+    Returns:
+        "duplicate", "unsupported", "save_error" or "unreadable".
+    """
+    if isinstance(e, DuplicateTrack):
+        return "duplicate"
+    if isinstance(e, UnsupportedFormat):
+        return "unsupported"
+    if isinstance(e, OSError):
+        return "save_error"
+    return "unreadable"  # UnreadableAudio, mutagen.MutagenError
 
 
 async def _upload(db: AsyncSession, files: list[UploadFile], paths: list[str], user_id: int, quota, incoming: Path):
@@ -882,6 +928,7 @@ async def _upload(db: AsyncSession, files: list[UploadFile], paths: list[str], u
             ext, size = sidecars.suffix(rel), f.size or 0  # size is set by the multipart parser
             if ext in MIME:
                 if quota is not None and used + size > quota:
+                    UPLOAD_FILES.labels("over_quota").inc()
                     errors.append(
                         {
                             "file": shown,
@@ -892,11 +939,14 @@ async def _upload(db: AsyncSession, files: list[UploadFile], paths: list[str], u
                     continue
                 used += size
             elif ext in sidecars.SIDECARS and size > sidecars.MAX_SIDECAR:
+                UPLOAD_FILES.labels("sidecar_too_large").inc()
                 errors.append(
                     {"file": shown, "error": "Not used: cover pictures and XML/NFO files must be under 20 MB"}
                 )
                 continue
             elif ext not in sidecars.SIDECARS:
+                # Album folders always have some (.cue, .log, .m3u): counted, but not a security event.
+                UPLOAD_FILES.labels("unsupported").inc()
                 errors.append({"file": shown, "error": f"Unsupported format: .{ext}"})
                 continue
             dest = root / rel
@@ -907,23 +957,33 @@ async def _upload(db: AsyncSession, files: list[UploadFile], paths: list[str], u
                 with dest.open("wb") as out:
                     await asyncio.to_thread(shutil.copyfileobj, f.file, out)
             except OSError as e:  # e.g. a file and a folder with the same name
+                UPLOAD_FILES.labels("save_error").inc()
                 errors.append({"file": shown, "error": import_error(e)})
                 continue
             (audio if ext in MIME else others).append((dest, shown))
 
         audio.sort(key=lambda x: x[1].lower())  # folder order: the first track of an album sets its cover
         extras = sidecars.find(root, [p for p, _ in audio], [p for p, _ in others])
+        unreadable = 0
         for path, shown in audio:
             try:
                 track = await import_file(db, path, path.name, user_id, extras[path])
                 imported.append(track_out(track))
+                UPLOAD_FILES.labels("imported").inc()
+                UPLOAD_BYTES.inc(track.size)
             except (ValueError, OSError, mutagen.MutagenError) as e:  # per-file error, keep going
                 await db.rollback()
+                result = _refused(e)
+                UPLOAD_FILES.labels(result).inc()
+                unreadable += result == "unreadable"
                 errors.append({"file": shown, "error": import_error(e)})
             except SQLAlchemyError:
                 await db.rollback()
+                UPLOAD_FILES.labels("db_error").inc()
                 log.exception("import of %s failed", shown)
                 errors.append({"file": shown, "error": "Could not be saved to the library (database error)"})
+        if unreadable:  # audio files that aren't audio: counts only, never the file names
+            audit.event("upload_validation", user_id=user_id, unreadable=unreadable, audio_files=len(audio))
     finally:
         await asyncio.to_thread(shutil.rmtree, root, True)
     return {"imported": imported, "errors": errors}

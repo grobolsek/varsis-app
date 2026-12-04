@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
+from . import audit
 from .auth import CurrentUser
 from .db import SessionDep
 from .library import get_track, track_out
@@ -46,6 +47,8 @@ async def _own(db, playlist_id: int, user: User) -> Playlist:
             nobody learns which ids exist.
     """
     pl = await db.get(Playlist, playlist_id)
+    if pl and pl.owner_id != user.id:  # the web app only shows the user's own: someone is trying other ids
+        audit.event("malicious_direct_reference", "WARN", user_id=user.id, target_id=playlist_id, object="playlist")
     if not pl or pl.owner_id != user.id:
         raise HTTPException(404, "Playlist not found")
     return pl

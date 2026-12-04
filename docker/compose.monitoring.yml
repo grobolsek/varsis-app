@@ -1,6 +1,9 @@
-# Monitoring add-on (work in progress, see the monitoring issues): Prometheus, Grafana and exporters.
-# Secrets for these services go into files in secrets/ (next to this file, not in git), never into .env:
-# the backend gets every variable of .env (env_file in compose.yml).
+# Monitoring add-on: Prometheus (collects metrics, checks the alert rules), Alertmanager (sends the alerts), Grafana
+# (dashboards) and the exporters that turn PostgreSQL, the host and the containers into metrics. Run it together with
+# the other two files: COMPOSE_FILE=compose.yml:compose.https.yml:compose.monitoring.yml in .env.
+# Setup (data folders, secret files, the exporter's database role): README.md, "Monitoring".
+# Nothing here is reachable from the internet: only Grafana publishes a port, on 127.0.0.1 (SSH tunnel).
+# Secrets are files in secrets/ (next to this file, not in git), never in .env.
 
 # Log rotation, as in compose.yml (YAML anchors don't reach across files).
 x-logging: &logging
@@ -9,42 +12,86 @@ x-logging: &logging
     max-size: "10m"
     max-file: "5"
 
+# For containers that need no root powers: they can't gain any (setuid binaries) and have none of the capabilities.
+# Not for cAdvisor and node-exporter, which read the host.
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
 services:
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.5.5 # the 3.5 long-term-support line
+    <<: *hardened
     restart: unless-stopped
     logging: *logging
-    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    mem_limit: 1g
+    networks: [monitoring, app, edge] # app: the backend's /metrics; edge: Caddy's
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus # the image's default, which setting command drops
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=5GB # the disk is shared with the music library
     volumes:
       - ../monitoring/prometheus:/etc/prometheus:ro
-      - ${DATA_DIR:-/varsis}/prometheus:/prometheus
+      - ${DATA_DIR:-/varsis}/prometheus:/prometheus # owned by UID 65534
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    <<: *hardened
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 128m
+    networks: [monitoring]
+    command:
+      - --config.file=/run/secrets/alertmanager_config
+      - --storage.path=/alertmanager
+      - --cluster.listen-address= # a single Alertmanager: no cluster port
+    secrets: [alertmanager_config, alertmanager_smtp_password, alertmanager_push_url, alertmanager_heartbeat_url]
+    volumes:
+      - ${DATA_DIR:-/varsis}/alertmanager:/alertmanager # silences and what was sent; owned by UID 65534
 
   grafana:
     image: grafana/grafana:12.4.16 # 12.1.0 lacked security fixes up to 12.1.10; 12.1 no longer gets them
+    <<: *hardened
     restart: unless-stopped
     logging: *logging
+    mem_limit: 512m
+    networks: [monitoring]
     ports: ["127.0.0.1:3000:3000"] # reach it over an SSH tunnel: ssh -L 3000:localhost:3000 server
     environment:
-      # From a file instead of .env, which the backend also gets. Applied only when Grafana's database is first
-      # created; see README.md for changing it later.
+      # From a file instead of .env. Applied only when Grafana's database is first created; see README.md for
+      # changing it later.
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
     secrets: [grafana_admin_password]
     volumes:
       - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ${DATA_DIR:-/varsis}/grafana:/var/lib/grafana
+      - ${DATA_DIR:-/varsis}/grafana:/var/lib/grafana # owned by UID 472
 
   postgres-exporter:
-    image: prometheuscommunity/postgres-exporter:v0.17.1
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    <<: *hardened
     restart: unless-stopped
     logging: *logging
-    environment:
-      DATA_SOURCE_NAME: postgresql://varsis:${POSTGRES_PASSWORD}@db:5432/varsis?sslmode=disable
+    mem_limit: 128m
+    networks: [db, monitoring]
+    # Logs in as its own role, which may only read statistics (pg_monitor), not as the app's database owner. The
+    # password is read from a file: in an environment variable, docker inspect would show it.
+    command:
+      - --datasource.uri=db:5432/varsis?sslmode=disable
+      - --datasource.user-file=/etc/postgres-exporter/user
+      - --datasource.pass-file=/run/secrets/postgres_exporter_password
+    configs:
+      - source: postgres_exporter_user
+        target: /etc/postgres-exporter/user
+    secrets: [postgres_exporter_password]
 
   node-exporter:
     image: prom/node-exporter:v1.13.1
     restart: unless-stopped
     logging: *logging
+    mem_limit: 64m
+    networks: [monitoring]
     pid: host
     command: ["--path.rootfs=/host"]
     volumes: ["/:/host:ro,rslave"]
@@ -55,8 +102,16 @@ services:
     image: ghcr.io/google/cadvisor:v0.60.5
     restart: unless-stopped
     logging: *logging
+    mem_limit: 256m
+    networks: [monitoring]
     privileged: true
     devices: [/dev/kmsg]
+    command:
+      - --docker_only=true # containers only, not every systemd unit's cgroup
+      - --housekeeping_interval=30s # the default (1s) costs CPU; Prometheus only asks every 15s
+      # Labels: only the compose service name (dashboards and alerts use it), not every label and variable.
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -64,6 +119,24 @@ services:
       - /var/lib/docker:/var/lib/docker:ro
       - /dev/disk:/dev/disk:ro
 
+networks:
+  monitoring: # Prometheus, Alertmanager, Grafana and the exporters; the app's containers aren't on it
+
+configs:
+  postgres_exporter_user:
+    content: postgres_exporter
+
+# Each file is readable by the user its container runs as (README.md, "Monitoring").
 secrets:
   grafana_admin_password:
-    file: ./secrets/grafana_admin_password # readable by Grafana's user, UID 472 (docker/README.md)
+    file: ./secrets/grafana_admin_password # UID 472
+  postgres_exporter_password:
+    file: ./secrets/postgres_exporter_password # UID 65534
+  alertmanager_config:
+    file: ./secrets/alertmanager.yml # UID 65534; from ../monitoring/alertmanager/alertmanager.yml.example
+  alertmanager_smtp_password:
+    file: ./secrets/alertmanager_smtp_password # UID 65534
+  alertmanager_push_url:
+    file: ./secrets/alertmanager_push_url # UID 65534
+  alertmanager_heartbeat_url:
+    file: ./secrets/alertmanager_heartbeat_url # UID 65534

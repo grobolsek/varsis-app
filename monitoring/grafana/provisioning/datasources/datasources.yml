@@ -1,0 +1,13 @@
+# Grafana's only data source, created at every start and not editable in the UI (issue "Monitoring: Grafana").
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus # dashboards refer to it by this uid
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s # = Prometheus' scrape_interval, which makes $__rate_interval right
+      httpMethod: POST

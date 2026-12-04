@@ -1,19 +1,45 @@
 # Used by compose.https.yml. Caddy gets and renews the certificate for DOMAIN by itself and
 # redirects http to https.
+# Logs (JSON, in LOG_DIR/caddy on the host, kept 90 days): access.log, one line per request, and waf.log, the requests
+# the WAF matched. Caddy's own messages (certificates, errors) stay in docker logs.
 {
-    order coraza_waf first
-    metrics
+	# The WAF runs inside log_append, header, request_header and encode: blocked requests still get request_id in
+	# the access log and the security headers, the WAF inspects responses before they are compressed, and its log
+	# lines use the X-Request-ID set below as unique_id. (redir, rewrite or forward_auth, if added later, would run
+	# before it.)
+	order coraza_waf after encode
+	metrics
+
+	# The WAF module logs every matched rule (logger http.handlers.waf). Those lines go to waf.log only.
+	log default {
+		output stderr
+		exclude http.handlers.waf
+	}
+	log waf {
+		output file /var/log/caddy/waf.log {
+			roll_size 50MiB
+			roll_keep 10
+			roll_keep_for 2160h
+		}
+		format json
+		include http.handlers.waf
+	}
 }
 
 :9180 {
-    metrics /metrics
+	metrics /metrics
 }
 
 {$DOMAIN} {
-  coraza_waf {
-    load_owasp_crs
-    directives `
+	coraza_waf {
+		load_owasp_crs
+		# Safe only because request_header below replaces any X-Request-ID the client sent before the WAF reads it.
+		tx_id_req_header X-Request-ID
+		directives `
       Include @coraza.conf-recommended
+      # Coraza's own warnings ("key not found in collection", three per request) would fill waf.log. Matched
+      # rules are logged whatever this level is.
+      SecDebugLogLevel 1
       Include @crs-setup.conf.example
       # Uploads (up to 2 GB): don't buffer or inspect the body. The recommended config answers 413 to any body
       # over 12.5 MiB, and buffering would also undo nginx's proxy_request_buffering off. The backend checks the
@@ -27,10 +53,21 @@
       Include @owasp_crs/*.conf
       SecRuleEngine On
     `
-  }
-	# Access log (to stderr, so it shows in docker logs caddy). Old email links carry ?token=, and the files that page loads
-	# would send the whole link as Referer: the token in the URL is replaced and the Referer header isn't logged.
+	}
+
+	# Every request gets an id. Caddy sets it (replacing one a client sent), nginx passes it on, and the access log,
+	# waf.log, nginx's log and the backend's security log all name it: the lines of one request can be found together.
+	request_header X-Request-ID {http.request.uuid}
+	log_append request_id {http.request.uuid}
+
+	# Access log. Old email links carry ?token=, and the files that page loads would send the whole link as Referer:
+	# the token in the URL is replaced and the Referer header isn't logged. Cookies are redacted by Caddy itself.
 	log {
+		output file /var/log/caddy/access.log {
+			roll_size 50MiB
+			roll_keep 10
+			roll_keep_for 2160h
+		}
 		format filter {
 			wrap json
 			request>uri query {
@@ -45,6 +82,13 @@
 	# Browsers that have visited once refuse plain http for this host for a year.
 	header Strict-Transport-Security "max-age=31536000"
 	header -Server
+
+	# Errors (a request the WAF blocked, nginx not answering) are answered here. `header -Server` only takes effect
+	# when a handler writes the response, which an error skips; respond keeps the error's status code.
+	handle_errors {
+		header -Server
+		respond "{err.status_code} {err.status_text}"
+	}
 
 	reverse_proxy frontend:80
 }

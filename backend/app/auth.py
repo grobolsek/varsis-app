@@ -13,11 +13,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import audit
+from .audit import client_ip
 from .config import settings
 from .db import SessionDep
 from .mail import admin_emails, send_mail
+from .metrics import LOGINS, SIGNUPS
 from .models import Track, User
-from .ratelimit import Limiter, client_ip
+from .ratelimit import Limiter
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 hasher = PasswordHash.recommended()
@@ -33,13 +36,13 @@ reset_tokens = URLSafeTimedSerializer(settings.secret_key, salt="reset-password"
 email_tokens = URLSafeTimedSerializer(settings.secret_key, salt="change-email")
 
 # Rate limits against password guessing and using Varsis to send spam.
-login_ip = Limiter(30, 15 * 60)
-login_email = Limiter(10, 15 * 60)  # also guards the password checks in account settings
-signup_ip = Limiter(5, HOUR)
-signup_all = Limiter(30, HOUR)
-mail_ip = Limiter(10, HOUR)
-mail_to = Limiter(3, HOUR)
-mail_all = Limiter(50, HOUR)
+login_ip = Limiter(30, 15 * 60, "login_ip")
+login_email = Limiter(10, 15 * 60, "login_email")  # also guards the password checks in account settings
+signup_ip = Limiter(5, HOUR, "signup_ip")
+signup_all = Limiter(30, HOUR, "signup_all")
+mail_ip = Limiter(10, HOUR, "mail_ip")
+mail_to = Limiter(3, HOUR, "mail_to")
+mail_all = Limiter(50, HOUR, "mail_all")
 
 # Plain addresses only: no spaces, commas, quotes or brackets, which mail software could read as several
 # recipients or as a display name.
@@ -140,6 +143,19 @@ def invalid_link():
     return HTTPException(400, "This link is invalid or has expired")
 
 
+def login_failed(reason: str, user: User | None, email: str):
+    """Count a refused login and log it as a security event.
+
+    Args:
+        reason: "bad_credentials", "unverified", "disabled" or "unapproved".
+        user: The account of that email, None when there is none.
+        email: The email that was typed. Logged only for an unknown address, and only as a pseudonym.
+    """
+    LOGINS.labels(reason).inc()
+    who = {"user_id": user.id} if user else {"email_ref": audit.email_ref(email)}
+    audit.event("authn_login_fail", "WARN", reason=reason, **who)
+
+
 # ---------- sessions ----------
 
 
@@ -182,6 +198,9 @@ def can_log_in(user: User) -> bool:
 async def current_user(db: SessionDep, session: Annotated[str | None, Cookie()] = None) -> User:
     """FastAPI dependency: the user the session cookie belongs to.
 
+    A cookie that doesn't work is a security event. A request without one isn't: the web app asks /api/auth/me on
+    every first page load, so each visitor who isn't logged in would be one.
+
     Args:
         db: Database session.
         session: The value of the session cookie, None when the browser sent none.
@@ -193,14 +212,31 @@ async def current_user(db: SessionDep, session: Annotated[str | None, Cookie()] 
         HTTPException: 401 when the cookie is missing, forged or expired, when the account may no longer log
             in, or when the session was ended by "log out everywhere" or a password change.
     """
+    if not session:
+        raise HTTPException(401, "Not logged in")
     try:
-        claims = jwt.decode(session or "", settings.secret_key, algorithms=["HS256"])
+        claims = jwt.decode(session, settings.secret_key, algorithms=["HS256"])
         uid, version = int(claims["sub"]), claims.get("ver", 0)
+    except jwt.ExpiredSignatureError:
+        audit.event("authn_token_invalid", "WARN", reason="expired")
+        raise HTTPException(401, "Not logged in")
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        # Forged or damaged, or signed with an old SECRET_KEY (after changing it, expect one per active user).
+        audit.event("authn_token_invalid", "WARN", reason="bad_signature")
         raise HTTPException(401, "Not logged in")
     user = await db.get(User, uid)
     # A changed session_version means "logged out everywhere" or a password change.
     if not user or not can_log_in(user) or user.session_version != version:
+        # A real cookie that was ended on purpose, still in use: the best sign of a stolen one.
+        if not user:
+            reason = "deleted"
+        elif user.session_version != version:
+            reason = "logged_out"
+        elif user.is_disabled:
+            reason = "disabled"
+        else:
+            reason = "not_approved"
+        audit.event("session_use_after_expire", "WARN", user_id=uid, reason=reason)
         raise HTTPException(401, "Not logged in")
     return user
 
@@ -222,6 +258,7 @@ async def current_admin(user: CurrentUser) -> User:
         HTTPException: 403 when they aren't an admin.
     """
     if not user.is_admin:
+        audit.event("authz_fail", "WARN", user_id=user.id)
         raise HTTPException(403, "Only admins can do this")
     return user
 
@@ -310,6 +347,7 @@ async def register(data: Credentials, request: Request, db: SessionDep, tasks: B
     done = {"detail": "Check your email to verify your account"}
     existing = await db.scalar(select(User).where(User.email == email))
     if existing:
+        audit.event("user_created", outcome="exists", user_id=existing.id)
         # Same answer as for a new account, so this form can't be used to find out who has an account.
         # The owner of the address is told by email instead.
         if existing.is_verified:
@@ -325,11 +363,14 @@ async def register(data: Credentials, request: Request, db: SessionDep, tasks: B
             tasks.add_task(send_verification, email)
         return done
     admin = email in settings.admins  # still has to verify the email, so nobody else can claim it
-    db.add(User(email=email, password_hash=await hash_password(data.password), is_admin=admin, is_approved=admin))
+    user = User(email=email, password_hash=await hash_password(data.password), is_admin=admin, is_approved=admin)
+    db.add(user)
     try:
         await db.commit()
     except IntegrityError:  # the same email signed up twice at the same moment
         return done
+    SIGNUPS.inc()
+    audit.event("user_created", outcome="new", user_id=user.id, admin=admin)
     tasks.add_task(send_verification, email)
     return done
 
@@ -361,6 +402,8 @@ async def verify(data: LinkToken, db: SessionDep, tasks: BackgroundTasks):
     first_time = not user.is_verified
     user.is_verified = True
     await db.commit()
+    if first_time:
+        audit.event("user_updated", user_id=user.id, change="email_verified")
     if user.is_approved:
         return {"detail": "Your email is verified. You can log in now.", "approved": True}
     if first_time:
@@ -397,6 +440,7 @@ async def resend_verification(data: EmailIn, request: Request, db: SessionDep, t
     limit_mail(request, email)
     user = await db.scalar(select(User).where(User.email == email))
     if user and not user.is_verified:
+        audit.event("authn_token_created", user_id=user.id, token_type="email_verify")
         tasks.add_task(send_verification, email)
     return {"detail": "If that account exists and isn't verified yet, we sent a new link."}
 
@@ -424,28 +468,43 @@ async def login(data: Login, request: Request, db: SessionDep, response: Respons
     user = await db.scalar(select(User).where(User.email == email))
     # The password check runs first, and against DUMMY_HASH for an unknown email (see its comment above).
     if not await verify_password(data.password, user.password_hash if user else DUMMY_HASH) or not user:
+        login_failed("bad_credentials", user, email)
         raise HTTPException(401, "Wrong email or password")
     if not user.is_verified:
+        login_failed("unverified", user, email)
         raise HTTPException(403, "Email not verified")
     if user.is_disabled:
+        login_failed("disabled", user, email)
         raise HTTPException(403, "Your account has been disabled by an admin")
     if not user.is_approved:
+        login_failed("unapproved", user, email)
         raise HTTPException(403, "Your account is waiting for an admin to approve it")
+    LOGINS.labels("success").inc()
+    audit.event("authn_login_success", user_id=user.id)
     start_session(response, user)
     return await user_out(db, user)
 
 
 @router.post("/logout")
-async def logout(response: Response):
+async def logout(response: Response, session: Annotated[str | None, Cookie()] = None):
     """Log out of this browser. Other devices stay logged in.
+
+    The cookie itself stays valid until it expires: whoever has a copy can keep using it. "Log out everywhere"
+    ends it (account settings).
 
     Args:
         response: Tells the browser to delete the session cookie.
+        session: The session cookie, to log whose it was.
 
     Returns:
         A confirmation message.
     """
+    try:
+        user_id = int(jwt.decode(session or "", settings.secret_key, algorithms=["HS256"])["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        user_id = None
     end_session(response)
+    audit.event("session_logout", user_id=user_id)
     return {"detail": "Logged out"}
 
 
@@ -483,6 +542,7 @@ async def forgot_password(data: EmailIn, request: Request, db: SessionDep, tasks
     limit_mail(request, email)
     user = await db.scalar(select(User).where(User.email == email))
     if user:
+        audit.event("authn_token_created", "WARN", user_id=user.id, token_type="password_reset")
         # session_version makes the link single-use: resetting the password bumps it.
         token = reset_tokens.dumps({"uid": user.id, "ver": user.session_version})
         tasks.add_task(
@@ -522,6 +582,7 @@ async def reset_password(data: NewPassword, db: SessionDep):
     user.session_version += 1  # logs out every device
     user.is_verified = True  # they got the email, so they own the address
     await db.commit()
+    audit.event("authn_password_change", "WARN", user_id=user.id, via="reset")
     return {"detail": "Your password was changed. You can log in now."}
 
 
@@ -554,4 +615,5 @@ async def confirm_email(data: LinkToken, db: SessionDep):
         await db.commit()
     except IntegrityError:  # someone took the address between the check and the commit
         raise HTTPException(400, "That email is already used by another account")
+    audit.event("user_updated", "WARN", user_id=user.id, change="email")  # the id only, never the addresses
     return {"detail": f"Your email is now {user.email}."}

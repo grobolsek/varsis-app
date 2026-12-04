@@ -16,6 +16,7 @@ services:
     build: ../caddy
     restart: unless-stopped
     logging: *logging
+    networks: [edge]
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     ports:
@@ -25,6 +26,7 @@ services:
     volumes:
       - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${DATA_DIR:-/varsis}/caddy:/data # certificates; losing them means asking Let's Encrypt again (rate limited)
+      - ${LOG_DIR:-/var/log/varsis}/caddy:/var/log/caddy # access.log and waf.log
     depends_on: [frontend]
 
   frontend:
@@ -33,3 +35,10 @@ services:
   backend:
     environment:
       APP_URL: https://${DOMAIN} # email links and the cookie's Secure flag
+
+networks:
+  edge:
+    # With IPv6 inside Docker too, visitors who come over IPv6 reach Caddy with their own address. On an IPv4-only
+    # network Docker's proxy would pass them on from the network's gateway (172.x): all of them would share one
+    # address in the logs and in the login rate limit. Docker picks the network's IPv6 range (fd..., see nginx.conf).
+    enable_ipv6: true

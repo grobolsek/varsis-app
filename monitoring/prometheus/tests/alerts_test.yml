@@ -1,0 +1,217 @@
+# Unit tests of rules/alerts.yml: made-up series in, the alerts that should fire out. From the repo root:
+#   docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint sh prom/prometheus:v3.5.5 \
+#     -c 'promtool test rules /etc/prometheus/tests/*.yml'
+# Series values: "a+bxN" starts at a and adds b, N times (one value per `interval`).
+rule_files: [../rules/alerts.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: TargetDown fires after 2 minutes down
+    interval: 1m
+    input_series:
+      - series: 'up{job="backend", instance="backend:8000"}'
+        values: "1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: backend, instance: "backend:8000" }
+            exp_annotations:
+              summary: "backend (backend:8000) doesn't answer Prometheus"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#targetdown
+
+  - name: BackendHighErrorRate fires at 10 % errors with steady traffic
+    interval: 1m
+    input_series: # 60 requests a minute, 6 of them errors
+      - series: 'http_requests_total{job="backend", handler="/api/search", method="GET", status="2xx"}'
+        values: "0+54x20"
+      - series: 'http_requests_total{job="backend", handler="/api/search", method="GET", status="5xx"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BackendHighErrorRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: BackendHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, job: backend }
+            exp_annotations:
+              summary: "10% of the backend's answers are server errors (5xx)"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#backendhigherrorrate
+
+  - name: BackendHighErrorRate stays quiet with almost no traffic, even at 33 % errors
+    interval: 1m
+    input_series: # one request every ~2 minutes, every third an error
+      - series: 'http_requests_total{job="backend", handler="/api/search", method="GET", status="2xx"}'
+        values: "0+0.4x20"
+      - series: 'http_requests_total{job="backend", handler="/api/search", method="GET", status="5xx"}'
+        values: "0+0.2x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BackendHighErrorRate
+        exp_alerts: []
+
+  - name: CaddyHighErrorRate fires on the status code label of the duration histogram
+    interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{job="caddy", instance="caddy:9180", code="200", handler="reverse_proxy", server="srv0", method="GET"}'
+        values: "0+54x20"
+      - series: 'caddy_http_request_duration_seconds_count{job="caddy", instance="caddy:9180", code="502", handler="reverse_proxy", server="srv0", method="GET"}'
+        values: "0+6x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CaddyHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, job: caddy }
+            exp_annotations:
+              summary: "10% of the answers visitors get are server errors (5xx)"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#caddyhigherrorrate
+
+  - name: DiskFillsIn24h fires for a disk that keeps filling and is under 30 % free
+    interval: 1m
+    input_series: # 100 GB disk, 25 GB free, losing 0.1 GB a minute
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "25e9-1e8x90"
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "100e9x90"
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "0x90"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DiskFillsIn24h
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: DiskFillsIn24h
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, job: node, instance: "node-exporter:9100", device: /dev/sdb1, fstype: ext4, mountpoint: /varsis }
+            exp_annotations:
+              summary: "The disk of /varsis will be full within 24 hours"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#diskfillsin24h
+      - eval_time: 60m
+        alertname: DiskAlmostFull
+        exp_alerts: []
+
+  - name: DiskFillsIn24h stays quiet after a big upload to a disk with plenty of space
+    interval: 1m
+    input_series: # 30 GB uploaded in 30 minutes, then nothing; half the disk still free
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "80e9-1e9x30 50e9x60"
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "100e9x90"
+      - series: 'node_filesystem_readonly{job="node", instance="node-exporter:9100", device="/dev/sdb1", fstype="ext4", mountpoint="/varsis"}'
+        values: "0x90"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: DiskFillsIn24h
+        exp_alerts: []
+
+  - name: DiskAlmostFull fires under 10 % free, but not for tmpfs
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "5e9x30"
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: "100e9x30"
+      - series: 'node_filesystem_avail_bytes{job="node", instance="node-exporter:9100", device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: "0x30"
+      - series: 'node_filesystem_size_bytes{job="node", instance="node-exporter:9100", device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: "1e9x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DiskAlmostFull
+        exp_alerts:
+          - exp_labels:
+              { severity: critical, job: node, instance: "node-exporter:9100", device: /dev/sda1, fstype: ext4, mountpoint: / }
+            exp_annotations:
+              summary: "Only 5% of the disk of / is free"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#diskalmostfull
+
+  - name: MailSendingFails fires on the first failed email
+    interval: 1m
+    input_series:
+      - series: 'varsis_mail_sent_total{job="backend", instance="backend:8000", result="error"}'
+        values: "0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MailSendingFails
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MailSendingFails
+        exp_alerts:
+          - exp_labels: { severity: warning, job: backend, instance: "backend:8000", result: error }
+            exp_annotations:
+              summary: "The app couldn't send some emails (sign-up and password links) in the last 30 minutes"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#mailsendingfails
+
+  - name: UsersWaitingForApproval fires after a day of waiting
+    interval: 1m
+    input_series:
+      - series: 'varsis_users{job="backend", instance="backend:8000", state="pending"}'
+        values: "1x1560"
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: UsersWaitingForApproval
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: UsersWaitingForApproval
+        exp_alerts:
+          - exp_labels: { severity: info, job: backend, instance: "backend:8000", state: pending }
+            exp_annotations:
+              summary: "1 account(s) have been waiting for an admin's approval for a day"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#userswaitingforapproval
+
+  - name: AlertmanagerNotificationsFailing names the channel that fails
+    interval: 1m
+    input_series:
+      # A mail server that can't be reached: retried, a failed attempt about every minute.
+      - series: 'alertmanager_notification_requests_failed_total{job="alertmanager", instance="alertmanager:9093", integration="email"}'
+        values: "0+1x30"
+      - series: 'alertmanager_notification_requests_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook"}'
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts:
+          - exp_labels: { severity: critical, integration: email }
+            exp_annotations:
+              summary: "Alertmanager can't send alerts by email"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#alertmanagernotificationsfailing
+
+  - name: AlertmanagerNotificationsFailing fires for an error that is only tried again every group interval
+    interval: 1m
+    input_series:
+      # A push URL that answers 404: not retried, one failed attempt per group interval (5 min).
+      - series: 'alertmanager_notification_requests_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook"}'
+        values: "0x4 1x4 2x4 3x4 4x4 5x4"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts:
+          - exp_labels: { severity: critical, integration: webhook }
+            exp_annotations:
+              summary: "Alertmanager can't send alerts by webhook"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#alertmanagernotificationsfailing
+
+  - name: One failed attempt (a retry got through) doesn't fire AlertmanagerNotificationsFailing
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notification_requests_failed_total{job="alertmanager", instance="alertmanager:9093", integration="email"}'
+        values: "0x5 1x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+
+  - name: Watchdog always fires
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: "Alerting works (this alert always fires)"
+              runbook_url: https://github.com/grobolsek/varsis-app/blob/main/monitoring/runbooks.md#watchdog

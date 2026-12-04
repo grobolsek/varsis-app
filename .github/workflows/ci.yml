@@ -1,0 +1,52 @@
+# Checks on every push to main and every pull request: the monitoring configuration (with the tools from the images
+# that run it) and the backend's tests (security log, metrics) against a real PostgreSQL.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  monitoring:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # The same versions as in docker/compose.monitoring.yml.
+      - name: Prometheus configuration
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.5.5 check config /etc/prometheus/prometheus.yml
+      - name: Alert rule tests
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" --entrypoint sh \
+            prom/prometheus:v3.5.5 -c 'promtool test rules /etc/prometheus/tests/*.yml'
+      - name: Alertmanager configuration
+        run: |
+          docker run --rm -v "$PWD/monitoring/alertmanager:/etc/alertmanager:ro" --entrypoint amtool \
+            prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml.example
+
+  backend:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: varsis
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv has no major-version tags after v7 (no @v10), only releases: pinned to the commit of one. Dependabot
+      # updates the hash and the version comment together.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Tests
+        run: uv run --frozen pytest
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://postgres:varsis@localhost:5432/postgres
