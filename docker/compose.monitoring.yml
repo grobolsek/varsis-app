@@ -20,7 +20,7 @@ x-hardened: &hardened
 
 services:
   prometheus:
-    image: prom/prometheus:v3.5.5 # the 3.5 long-term-support line
+    image: prom/prometheus:v3.16.0 # the 3.5 long-term-support line
     <<: *hardened
     restart: unless-stopped
     logging: *logging
