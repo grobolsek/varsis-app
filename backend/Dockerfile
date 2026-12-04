@@ -3,7 +3,7 @@
 FROM scratch AS plugins
 COPY app/plugins/__init__.py /
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /bin/uv
 WORKDIR /srv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
