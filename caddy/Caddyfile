@@ -2,6 +2,11 @@
 # redirects http to https.
 {
     order coraza_waf first
+    metrics
+}
+
+:9180 {
+    metrics /metrics
 }
 
 {$DOMAIN} {

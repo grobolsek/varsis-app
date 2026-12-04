@@ -1,0 +1,9 @@
+# Opens a pull request when a pinned image tag has a newer version. Weekly, so updates come in small batches.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories: ["/backend", "/frontend", "/caddy"]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: "/docker"
+    schedule: { interval: weekly }

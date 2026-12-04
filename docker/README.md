@@ -16,8 +16,9 @@ docker compose --profile dev up --build
 `--profile dev` adds Mailpit, which catches the emails the app sends (sign-up links). Leave it out in production,
 where `.env` has real SMTP values.
 
-All data is stored in folders under `DATA_DIR` (default `/varsis`): `postgres`, `music`, `covers`. Docker creates
-them on first start (owned by root).
+All data is stored in folders under `DATA_DIR` (default `/varsis`): `postgres`, `music`, `covers`. The backend runs
+as user ID 10001, so `music` and `covers` have to belong to it (once, before the first start):
+`sudo mkdir -p /varsis/music /varsis/covers && sudo chown -R 10001:10001 /varsis/music /varsis/covers`.
 
 | Service | URL |
 |---|---|
@@ -26,10 +27,10 @@ them on first start (owned by root).
 
 ## Deploy with HTTPS
 
-On a server with a public address, add `docker-compose.https.yml` to the compose file:
+On a server with a public address, add `compose.https.yml` to the compose file:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+docker compose -f compose.yml -f compose.https.yml up -d --build
 ```
 
 It starts Caddy on ports 80 and 443, which gets a Let's Encrypt certificate for `DOMAIN` (set it in `.env`, e.g.
@@ -39,7 +40,7 @@ Docker Compose 2.24 or newer.
 
 ## Deploying on a server, step by step
 
-From an empty Linux server to `https://music.example.com`. Caddy (from `docker-compose.https.yml`) gets the
+From an empty Linux server to `https://music.example.com`. Caddy (from `compose.https.yml`) gets the
 certificate and is the only thing reachable from outside. Replace `music.example.com`, `example.com` and
 `SERVER_IP` with your own values.
 
@@ -93,7 +94,7 @@ Set these in `.env` (in `deploy/docker`):
 |---|---|
 | `SECRET_KEY`, `POSTGRES_PASSWORD` | the two values from `openssl`. Never reuse the ones from a development `.env` |
 | `DOMAIN` | `music.example.com`, without `https://`. `APP_URL` is then ignored |
-| `COMPOSE_FILE` | `docker-compose.yml:docker-compose.https.yml` (add this line), so that every `docker compose` command uses both files |
+| `COMPOSE_FILE` | `compose.yml:compose.https.yml` (add this line), so that every `docker compose` command uses both files |
 | `ADMIN_EMAILS` | your own address; more than one separated by commas |
 | `DATA_DIR` | the folder for all data, on the disk with the most free space (`df -h` lists them). Default `/varsis` |
 | `DEFAULT_QUOTA_GB` | upload space per user. Lower it on a small disk |
@@ -106,6 +107,7 @@ Example for Resend: `SMTP_HOST=smtp.resend.com`, `SMTP_PORT=587`, `SMTP_USER=res
 ### 5. Start
 
 ```bash
+sudo mkdir -p /varsis/music /varsis/covers && sudo chown -R 10001:10001 /varsis/music /varsis/covers  # your DATA_DIR; the backend runs as user 10001
 docker compose up -d --build
 docker compose ps                         # backend and db turn "healthy" after a few seconds
 docker compose logs caddy | grep -i certificate
@@ -130,6 +132,9 @@ Other people sign up themselves; you approve them under account menu → **Admin
 git pull                     # in deploy/docker
 docker compose up -d --build
 ```
+
+If your `music` and `covers` folders are from before the backend ran as user 10001 (they belong to root), give them
+to it once: `sudo chown -R 10001:10001 /varsis/music /varsis/covers` (your `DATA_DIR`).
 
 ## Backups
 
