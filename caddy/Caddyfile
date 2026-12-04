@@ -1,4 +1,4 @@
-# Used by docker-compose.https.yml. Caddy gets and renews the certificate for DOMAIN by itself and
+# Used by compose.https.yml. Caddy gets and renews the certificate for DOMAIN by itself and
 # redirects http to https.
 {
     order coraza_waf first
@@ -23,7 +23,12 @@ format filter {
     directives `
       Include @coraza.conf-recommended
       Include @crs-setup.conf.example
+      # Uploads (up to 2 GB): don't buffer or inspect the body. The recommended config answers 413 to any body
+      # over 12.5 MiB, and buffering would also undo nginx's proxy_request_buffering off. The backend checks the
+      # login and the storage limit before it reads an upload.
       SecRule REQUEST_FILENAME "@streq /api/upload" "id:1000,phase:1,pass,nolog,ctl:requestBodyAccess=Off"
+      # Passwords and email-link tokens are opaque strings: CRS would block strong passwords as SQL injection
+      # or XSS, and its log line would contain the matched value.
       SecRule REQUEST_FILENAME "@rx ^/api/(auth|account)/" "id:1001,phase:1,pass,nolog,\
         ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.password,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.current,\
         ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.new,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:json.token"
