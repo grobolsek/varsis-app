@@ -9,14 +9,6 @@
     metrics /metrics
 }
 
-format filter {
-	wrap json
-	request>uri query {
-		replace token REDACTED
-	}
-	request>headers>Referer delete
-}
-
 {$DOMAIN} {
   coraza_waf {
     load_owasp_crs
@@ -36,6 +28,18 @@ format filter {
       SecRuleEngine On
     `
   }
+	# Access log (to stderr, so it shows in docker logs caddy). Old email links carry ?token=, and the files that page loads
+	# would send the whole link as Referer: the token in the URL is replaced and the Referer header isn't logged.
+	log {
+		format filter {
+			wrap json
+			request>uri query {
+				replace token REDACTED
+			}
+			request>headers>Referer delete
+		}
+	}
+
 	encode zstd gzip
 
 	# Browsers that have visited once refuse plain http for this host for a year.
