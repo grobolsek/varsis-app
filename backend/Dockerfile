@@ -22,4 +22,6 @@ RUN groupadd --system --gid 10001 varsis && useradd --system --uid 10001 --gid 1
 USER varsis
 ENV PATH="/srv/.venv/bin:$PATH"
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# No access log: nginx logs every request already, without query strings; uvicorn's log would repeat them with
+# the query string (searches, and the token of email links mailed before they moved behind "#").
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
